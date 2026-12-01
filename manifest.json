@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "放大IG、Threads與Messenger照片",
+  "version": "1.2.0",
+  "description": "點擊 Instagram、Threads 貼文或 FB Messenger 聊天照片即可放大檢視，支援滑鼠滾輪縮放、拖曳平移、雙擊重置與下載。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": ["downloads"],
+  "host_permissions": [
+    "https://*.cdninstagram.com/*",
+    "https://*.fbcdn.net/*",
+    "https://www.instagram.com/*",
+    "https://www.threads.com/*",
+    "https://www.threads.net/*",
+    "https://www.messenger.com/*"
+  ],
+  "background": {
+    "service_worker": "src/background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.instagram.com/*",
+        "https://www.threads.com/*",
+        "https://www.threads.net/*",
+        "https://www.messenger.com/*"
+      ],
+      "js": ["src/content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

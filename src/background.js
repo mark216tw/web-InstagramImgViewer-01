@@ -1,43 +1,128 @@
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!message || message.type !== 'IG_VIEWER_DOWNLOAD' || !message.url) {
-    return undefined;
-  }
+const CONTEXT_MENU_ID = 'ig-viewer-open';
+const TARGET_URL_PATTERNS = [
+  'https://www.instagram.com/*',
+  'https://www.facebook.com/*',
+  'https://web.facebook.com/*',
+  'https://www.threads.com/*',
+  'https://www.threads.net/*',
+  'https://www.messenger.com/*',
+  'https://x.com/*',
+  'https://twitter.com/*',
+];
 
-  const url = message.url;
-  const filename = buildFilename(url);
+const MIME_TO_EXT = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/avif': 'avif',
+  'image/bmp': 'bmp',
+};
 
-  downloadImage(url, filename)
-    .then((downloadId) => sendResponse({ ok: true, downloadId }))
-    .catch((error) => {
-      const text = error && error.message ? error.message : String(error);
-      console.error('[放大IG照片] 下載失敗:', text);
-      sendResponse({ ok: false, error: text });
-    });
+function setupContextMenu() {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create(
+      {
+        id: CONTEXT_MENU_ID,
+        title: '放大檢視照片',
+        contexts: ['image', 'page', 'link'],
+        documentUrlPatterns: TARGET_URL_PATTERNS,
+      },
+      () => {
+        if (chrome.runtime.lastError) {
+          console.warn(
+            '[放大IG照片] 建立右鍵選單失敗：',
+            chrome.runtime.lastError.message
+          );
+        }
+      }
+    );
+  });
+}
 
-  return true;
+chrome.runtime.onInstalled.addListener(setupContextMenu);
+chrome.runtime.onStartup.addListener(setupContextMenu);
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId !== CONTEXT_MENU_ID) return;
+  if (!tab || typeof tab.id !== 'number') return;
+
+  const options =
+    typeof info.frameId === 'number' ? { frameId: info.frameId } : undefined;
+
+  chrome.tabs.sendMessage(
+    tab.id,
+    {
+      type: 'IG_VIEWER_OPEN_CONTEXT',
+      srcUrl: info.srcUrl || '',
+    },
+    options,
+    () => {
+      if (chrome.runtime.lastError) {
+        console.warn(
+          '[放大IG照片] 無法開啟檢視器，請重新整理頁面後再試：',
+          chrome.runtime.lastError.message
+        );
+      }
+    }
+  );
 });
 
-async function downloadImage(url, filename) {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || !message.url) return undefined;
+
+  if (message.type === 'IG_VIEWER_DOWNLOAD') {
+    downloadImage(message.url)
+      .then((downloadId) => sendResponse({ ok: true, downloadId }))
+      .catch((error) => {
+        const text = error && error.message ? error.message : String(error);
+        console.error('[放大IG照片] 下載失敗:', text);
+        sendResponse({ ok: false, error: text });
+      });
+    return true;
+  }
+
+  if (message.type === 'IG_VIEWER_FETCH_DATA_URL') {
+    fetchImagePayload(message.url)
+      .then(({ dataUrl, mimeType }) =>
+        sendResponse({ ok: true, dataUrl, mimeType })
+      )
+      .catch((error) => {
+        const text = error && error.message ? error.message : String(error);
+        sendResponse({ ok: false, error: text });
+      });
+    return true;
+  }
+
+  return undefined;
+});
+
+async function downloadImage(url) {
   try {
-    const dataUrl = await fetchAsDataUrl(url);
+    const { dataUrl, mimeType } = await fetchImagePayload(url);
+    const filename = buildFilename(url, mimeType);
     return await saveUrl(dataUrl, filename);
   } catch (error) {
     console.warn(
       '[放大IG照片] 改用直接下載網址:',
       error && error.message ? error.message : error
     );
+    const filename = buildFilename(url, '');
     return await saveUrl(url, filename);
   }
 }
 
-async function fetchAsDataUrl(url) {
+async function fetchImagePayload(url) {
   const response = await fetch(url, { credentials: 'include' });
   if (!response.ok) throw new Error('HTTP ' + response.status);
   const blob = await response.blob();
-  return await blobToDataUrl(blob);
+  const mimeType = (blob.type || '').split(';')[0].trim().toLowerCase();
+  const dataUrl = await blobToDataUrl(blob, mimeType);
+  return { dataUrl, mimeType };
 }
 
-async function blobToDataUrl(blob) {
+async function blobToDataUrl(blob, mimeType) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let binary = '';
   const chunk = 0x8000;
@@ -45,7 +130,7 @@ async function blobToDataUrl(blob) {
     binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
   }
   const base64 = btoa(binary);
-  return 'data:' + (blob.type || 'image/jpeg') + ';base64,' + base64;
+  return 'data:' + (mimeType || 'image/jpeg') + ';base64,' + base64;
 }
 
 function saveUrl(url, filename) {
@@ -65,15 +150,32 @@ function saveUrl(url, filename) {
   });
 }
 
-function buildFilename(url) {
+function buildFilename(url, mimeType) {
+  const mimeExt = MIME_TO_EXT[mimeType] || '';
   try {
-    const clean = url.split('?')[0].split('#')[0];
-    let name = decodeURIComponent(clean.substring(clean.lastIndexOf('/') + 1)) || '';
+    const parsed = new URL(url);
+    let name =
+      decodeURIComponent(
+        parsed.pathname.substring(parsed.pathname.lastIndexOf('/') + 1)
+      ) || '';
+    name = name.replace(/:[a-z0-9]+$/i, '');
     name = name.replace(/[\\/:*?"<>|]+/g, '_');
-    if (!name) name = 'instagram-photo';
-    if (!/\.[a-z0-9]+$/i.test(name)) name += '.jpg';
+    if (!name) name = 'photo';
+
+    const extMatch = name.match(/\.([a-z0-9]+)$/i);
+    if (extMatch) {
+      const currentExt = extMatch[1].toLowerCase();
+      if (mimeExt && currentExt !== mimeExt && !(currentExt === 'jpeg' && mimeExt === 'jpg')) {
+        name = name.slice(0, -extMatch[0].length) + '.' + mimeExt;
+      }
+    } else {
+      const format = (parsed.searchParams.get('format') || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '');
+      name += '.' + (mimeExt || format || 'jpg');
+    }
     return name;
   } catch (_) {
-    return 'instagram-photo.jpg';
+    return 'photo.' + (mimeExt || 'jpg');
   }
 }

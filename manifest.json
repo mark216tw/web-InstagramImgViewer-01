@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "放大IG、FB、Threads、Messenger與X照片與影片",
-  "version": "1.4.0",
-  "description": "在 Instagram、Facebook、Threads、X 貼文或 FB Messenger 聊天的照片與影片上按右鍵選擇放大檢視，支援滑鼠滾輪縮放、拖曳平移、雙擊縮放、旋轉、播放控制、複製與下載。",
+  "version": "1.5.0",
+  "description": "在 Instagram、Facebook、Threads、X 貼文或 FB Messenger 聊天的照片與影片上按右鍵選擇放大檢視，支援全螢幕、滑鼠滾輪縮放、拖曳平移、雙擊縮放、旋轉、播放控制、複製與下載。",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",

@@ -9,9 +9,36 @@
   const MAX_SCALE = 8;
   const WHEEL_FACTOR = 1.15;
   const DBLCLICK_SCALE = 2;
+  const FULLSCREEN_IDLE_MS = 2500;
 
   const OVERLAY_CSS = `
     * { box-sizing: border-box; }
+    :host(.is-fullscreen) {
+      width: 100vw;
+      height: 100vh;
+      background: #000;
+    }
+    :host(.is-fullscreen) .backdrop {
+      background: #000;
+    }
+    :host(.is-fullscreen) .viewer-img,
+    :host(.is-fullscreen) .viewer-video {
+      max-width: 100vw;
+      max-height: 100vh;
+      box-shadow: none;
+    }
+    :host(.is-fullscreen.ui-idle) .backdrop,
+    :host(.is-fullscreen.ui-idle) .viewer-img,
+    :host(.is-fullscreen.ui-idle) .viewer-video {
+      cursor: none !important;
+    }
+    :host(.is-fullscreen.ui-idle) .toolbar,
+    :host(.is-fullscreen.ui-idle) .nav,
+    :host(.is-fullscreen.ui-idle) .status-pill,
+    :host(.is-fullscreen.ui-idle) .video-controls {
+      opacity: 0;
+      pointer-events: none;
+    }
     .backdrop {
       position: fixed; inset: 0; display: flex; align-items: center;
       justify-content: center; background: rgba(0, 0, 0, 0.92);
@@ -53,6 +80,7 @@
     .toolbar {
       position: fixed; top: 16px; right: 16px; display: flex;
       gap: 10px; z-index: 3;
+      transition: opacity 0.25s ease;
     }
     .btn {
       display: flex; align-items: center; justify-content: center;
@@ -77,6 +105,7 @@
       padding: 5px 14px; border-radius: 999px; background: rgba(0, 0, 0, 0.6);
       color: #fff; font: 13px/1.4 system-ui, -apple-system, sans-serif;
       z-index: 3; pointer-events: none; letter-spacing: 0.02em;
+      transition: opacity 0.25s ease;
     }
     .status-pill.above-controls {
       bottom: 74px;
@@ -91,6 +120,7 @@
       box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
       color: #fff; font: 12px/1 system-ui, -apple-system, sans-serif;
       z-index: 3;
+      transition: opacity 0.25s ease;
     }
     .video-controls[hidden] { display: none; }
     .vc-btn {
@@ -146,12 +176,22 @@
       '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>',
     volumeOff:
       '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>',
+    fullscreenEnter:
+      '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>',
+    fullscreenExit:
+      '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>',
+    vcFullscreenEnter:
+      '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>',
+    vcFullscreenExit:
+      '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>',
   };
 
   let host = null;
   let els = null;
   let galleryToken = 0;
   let toastTimer = null;
+  let fullscreenIdleTimer = null;
+  let pointerOverControls = false;
   let cachedBase = null;
   let detachVideoControlListeners = null;
   const preloadedUrls = new Set();
@@ -287,6 +327,13 @@
     downloadBtn.setAttribute('aria-label', '下載圖片');
     downloadBtn.innerHTML = ICONS.download;
 
+    const fullscreenBtn = document.createElement('button');
+    fullscreenBtn.className = 'btn';
+    fullscreenBtn.type = 'button';
+    fullscreenBtn.title = '全螢幕 (F)';
+    fullscreenBtn.setAttribute('aria-label', '全螢幕');
+    fullscreenBtn.innerHTML = ICONS.fullscreenEnter;
+
     const closeBtn = document.createElement('button');
     closeBtn.className = 'btn';
     closeBtn.type = 'button';
@@ -344,12 +391,19 @@
     muteBtn.setAttribute('aria-label', '靜音／取消靜音');
     muteBtn.innerHTML = ICONS.volumeOn;
 
-    videoControls.append(playBtn, timeLabel, seekBar, muteBtn);
+    const vcFullscreenBtn = document.createElement('button');
+    vcFullscreenBtn.className = 'vc-btn';
+    vcFullscreenBtn.type = 'button';
+    vcFullscreenBtn.title = '全螢幕 (F)';
+    vcFullscreenBtn.setAttribute('aria-label', '全螢幕');
+    vcFullscreenBtn.innerHTML = ICONS.vcFullscreenEnter;
+
+    videoControls.append(playBtn, timeLabel, seekBar, muteBtn, vcFullscreenBtn);
 
     const toast = document.createElement('div');
     toast.className = 'toast';
 
-    toolbar.append(rotateBtn, copyBtn, downloadBtn, closeBtn);
+    toolbar.append(rotateBtn, copyBtn, downloadBtn, fullscreenBtn, closeBtn);
     backdrop.append(img, video);
     shadow.append(
       backdrop,
@@ -368,9 +422,11 @@
       img,
       video,
       spinner,
+      toolbar,
       rotateBtn,
       copyBtn,
       downloadBtn,
+      fullscreenBtn,
       closeBtn,
       prevBtn,
       nextBtn,
@@ -380,6 +436,7 @@
       timeLabel,
       seekBar,
       muteBtn,
+      vcFullscreenBtn,
       toast,
     };
 
@@ -392,6 +449,10 @@
     });
     copyBtn.addEventListener('click', copyMedia);
     downloadBtn.addEventListener('click', download);
+    fullscreenBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleFullscreen();
+    });
     closeBtn.addEventListener('click', close);
     prevBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -407,6 +468,19 @@
     videoControls.addEventListener('pointerdown', (e) => e.stopPropagation());
     playBtn.addEventListener('click', togglePlayPause);
     muteBtn.addEventListener('click', toggleMute);
+    vcFullscreenBtn.addEventListener('click', toggleFullscreen);
+
+    const hoverTargets = [toolbar, videoControls, prevBtn, nextBtn];
+    for (const el of hoverTargets) {
+      el.addEventListener('pointerenter', () => {
+        pointerOverControls = true;
+        wakeFullscreenUi();
+      });
+      el.addEventListener('pointerleave', () => {
+        pointerOverControls = false;
+        scheduleFullscreenIdle();
+      });
+    }
     seekBar.addEventListener('pointerdown', () => {
       state.seeking = true;
     });
@@ -414,6 +488,7 @@
     seekBar.addEventListener('change', () => {
       onSeekInput();
       state.seeking = false;
+      scheduleFullscreenIdle();
     });
 
     img.addEventListener('dblclick', onDoubleClick);
@@ -437,8 +512,125 @@
     video.addEventListener('pointercancel', onPointerUp);
 
     host.addEventListener('wheel', onWheel, { passive: false });
+    host.addEventListener('pointermove', wakeFullscreenUi);
+    host.addEventListener('pointerdown', wakeFullscreenUi);
 
     (document.body || document.documentElement).appendChild(host);
+  }
+
+  function getFullscreenElement() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  }
+
+  function isFullscreen() {
+    return !!(host && getFullscreenElement() === host);
+  }
+
+  function clearFullscreenIdle() {
+    clearTimeout(fullscreenIdleTimer);
+    fullscreenIdleTimer = null;
+    if (host) host.classList.remove('ui-idle');
+  }
+
+  function scheduleFullscreenIdle() {
+    clearTimeout(fullscreenIdleTimer);
+    fullscreenIdleTimer = null;
+    if (!isFullscreen() || pointerOverControls || state.dragging || state.seeking) {
+      return;
+    }
+    fullscreenIdleTimer = setTimeout(() => {
+      if (
+        host &&
+        isFullscreen() &&
+        !pointerOverControls &&
+        !state.dragging &&
+        !state.seeking
+      ) {
+        host.classList.add('ui-idle');
+      }
+    }, FULLSCREEN_IDLE_MS);
+  }
+
+  function wakeFullscreenUi() {
+    if (!isFullscreen()) return;
+    if (host) host.classList.remove('ui-idle');
+    scheduleFullscreenIdle();
+  }
+
+  function syncFullscreenState() {
+    if (!host || !els) return;
+    const fs = isFullscreen();
+    host.classList.toggle('is-fullscreen', fs);
+
+    els.fullscreenBtn.innerHTML = fs
+      ? ICONS.fullscreenExit
+      : ICONS.fullscreenEnter;
+    els.fullscreenBtn.title = fs ? '退出全螢幕 (F)' : '全螢幕 (F)';
+    els.fullscreenBtn.setAttribute('aria-label', fs ? '退出全螢幕' : '全螢幕');
+
+    els.vcFullscreenBtn.innerHTML = fs
+      ? ICONS.vcFullscreenExit
+      : ICONS.vcFullscreenEnter;
+    els.vcFullscreenBtn.title = fs ? '退出全螢幕 (F)' : '全螢幕 (F)';
+    els.vcFullscreenBtn.setAttribute(
+      'aria-label',
+      fs ? '退出全螢幕' : '全螢幕'
+    );
+
+    if (fs) {
+      wakeFullscreenUi();
+    } else {
+      pointerOverControls = false;
+      clearFullscreenIdle();
+    }
+
+    if (state.open) {
+      refreshCachedBase();
+      clampPan();
+      applyLayoutAndTransform();
+    }
+  }
+
+  function exitFullscreen() {
+    if (!isFullscreen()) return;
+    const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+    if (typeof exitFn !== 'function') return;
+    try {
+      const res = exitFn.call(document);
+      if (res && typeof res.catch === 'function') {
+        res.catch(() => {});
+      }
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  function enterFullscreen() {
+    if (!host || !state.open || isFullscreen()) return;
+    const reqFn = host.requestFullscreen || host.webkitRequestFullscreen;
+    if (typeof reqFn !== 'function') {
+      showToast('瀏覽器不支援全螢幕', true);
+      return;
+    }
+    try {
+      const res = reqFn.call(host);
+      if (res && typeof res.catch === 'function') {
+        res.catch(() => {
+          showToast('無法進入全螢幕', true);
+        });
+      }
+    } catch (_) {
+      showToast('無法進入全螢幕', true);
+    }
+  }
+
+  function toggleFullscreen() {
+    if (!state.open) return;
+    if (isFullscreen()) {
+      exitFullscreen();
+    } else {
+      enterFullscreen();
+    }
   }
 
   function computeBaseSize() {
@@ -459,9 +651,12 @@
     const swapped = state.rotation % 180 !== 0;
     const visualNw = swapped ? nh : nw;
     const visualNh = swapped ? nw : nh;
-    const maxW = window.innerWidth * 0.92;
-    const maxH = window.innerHeight * 0.88;
-    const fit = Math.min(1, maxW / visualNw, maxH / visualNh);
+    const fs = isFullscreen();
+    const maxW = fs ? window.innerWidth : window.innerWidth * 0.92;
+    const maxH = fs ? window.innerHeight : window.innerHeight * 0.88;
+    const fit = fs
+      ? Math.min(maxW / visualNw, maxH / visualNh)
+      : Math.min(1, maxW / visualNw, maxH / visualNh);
     return {
       width: nw * fit,
       height: nh * fit,
@@ -500,8 +695,9 @@
   function applyLayoutAndTransform() {
     const media = activeMediaEl();
     if (!media) return;
+    const fs = isFullscreen();
     const base = refreshCachedBase();
-    if (state.scale <= MIN_SCALE && state.rotation === 0) {
+    if (state.scale <= MIN_SCALE && state.rotation === 0 && !fs) {
       media.style.maxWidth = '92vw';
       media.style.maxHeight = '88vh';
       media.style.width = '';
@@ -514,6 +710,10 @@
       media.style.height = Math.round(base.height * state.scale) + 'px';
       media.style.transform = buildTransformString();
     } else {
+      media.style.maxWidth = fs ? '100vw' : '92vw';
+      media.style.maxHeight = fs ? '100vh' : '88vh';
+      media.style.width = '';
+      media.style.height = '';
       media.style.transform = buildTransformString();
     }
 
@@ -576,6 +776,7 @@
     if (!state.open) return;
     e.preventDefault();
     e.stopPropagation();
+    wakeFullscreenUi();
 
     const factor = e.deltaY < 0 ? WHEEL_FACTOR : 1 / WHEEL_FACTOR;
     zoomTo(state.scale * factor, e.clientX, e.clientY);
@@ -627,6 +828,7 @@
       }
     }
     updateCursor();
+    scheduleFullscreenIdle();
   }
 
   function onImageLoad() {
@@ -1136,6 +1338,10 @@
 
   function close() {
     if (!host) return;
+    exitFullscreen();
+    clearFullscreenIdle();
+    pointerOverControls = false;
+    host.classList.remove('is-fullscreen');
     galleryToken++;
     cleanupVideo();
     host.style.display = 'none';
@@ -1338,10 +1544,16 @@
   function onKeyDown(e) {
     if (!state.open) return;
 
+    wakeFullscreenUi();
+
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      close();
+      if (isFullscreen()) {
+        exitFullscreen();
+      } else {
+        close();
+      }
       return;
     }
 
@@ -1433,6 +1645,13 @@
       return;
     }
 
+    if (e.key === 'f' || e.key === 'F') {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleFullscreen();
+      return;
+    }
+
     if (e.key === 'c' || e.key === 'C') {
       e.preventDefault();
       e.stopPropagation();
@@ -1441,6 +1660,8 @@
   }
 
   window.addEventListener('keydown', onKeyDown, true);
+  document.addEventListener('fullscreenchange', syncFullscreenState);
+  document.addEventListener('webkitfullscreenchange', syncFullscreenState);
   window.addEventListener('resize', () => {
     if (!state.open) return;
     refreshCachedBase();

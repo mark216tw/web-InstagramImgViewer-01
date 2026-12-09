@@ -18,6 +18,10 @@ const MIME_TO_EXT = {
   'image/gif': 'gif',
   'image/avif': 'avif',
   'image/bmp': 'bmp',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+  'video/ogg': 'ogv',
 };
 
 function setupContextMenu() {
@@ -25,8 +29,8 @@ function setupContextMenu() {
     chrome.contextMenus.create(
       {
         id: CONTEXT_MENU_ID,
-        title: '放大檢視照片',
-        contexts: ['image', 'page', 'link'],
+        title: '放大檢視照片／影片',
+        contexts: ['image', 'video', 'page', 'link'],
         documentUrlPatterns: TARGET_URL_PATTERNS,
       },
       () => {
@@ -56,6 +60,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     {
       type: 'IG_VIEWER_OPEN_CONTEXT',
       srcUrl: info.srcUrl || '',
+      mediaType: info.mediaType || '',
     },
     options,
     () => {
@@ -73,7 +78,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || !message.url) return undefined;
 
   if (message.type === 'IG_VIEWER_DOWNLOAD') {
-    downloadImage(message.url)
+    downloadMedia(message.url, message.mediaType, message.filename)
       .then((downloadId) => sendResponse({ ok: true, downloadId }))
       .catch((error) => {
         const text = error && error.message ? error.message : String(error);
@@ -98,17 +103,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return undefined;
 });
 
-async function downloadImage(url) {
+async function downloadMedia(url, mediaType, customFilename) {
+  if (url.startsWith('data:')) {
+    const mimeMatch = url.match(/^data:([^;,]+)/i);
+    const mimeType = mimeMatch ? mimeMatch[1].toLowerCase() : 'image/png';
+    const filename = customFilename || buildFilename('frame', mimeType, 'image');
+    return await saveUrl(url, filename);
+  }
+
+  if (mediaType === 'video') {
+    const filename = customFilename || buildFilename(url, '', 'video');
+    return await saveUrl(url, filename);
+  }
+
   try {
     const { dataUrl, mimeType } = await fetchImagePayload(url);
-    const filename = buildFilename(url, mimeType);
+    const filename = customFilename || buildFilename(url, mimeType, 'image');
     return await saveUrl(dataUrl, filename);
   } catch (error) {
     console.warn(
       '[放大IG照片] 改用直接下載網址:',
       error && error.message ? error.message : error
     );
-    const filename = buildFilename(url, '');
+    const filename = customFilename || buildFilename(url, '', 'image');
     return await saveUrl(url, filename);
   }
 }
@@ -150,7 +167,10 @@ function saveUrl(url, filename) {
   });
 }
 
-function buildFilename(url, mimeType) {
+function buildFilename(url, mimeType, mediaType) {
+  const isVideo = mediaType === 'video' || (mimeType && mimeType.startsWith('video/'));
+  const defaultBase = isVideo ? 'video' : 'photo';
+  const defaultExt = isVideo ? 'mp4' : 'jpg';
   const mimeExt = MIME_TO_EXT[mimeType] || '';
   try {
     const parsed = new URL(url);
@@ -160,7 +180,7 @@ function buildFilename(url, mimeType) {
       ) || '';
     name = name.replace(/:[a-z0-9]+$/i, '');
     name = name.replace(/[\\/:*?"<>|]+/g, '_');
-    if (!name) name = 'photo';
+    if (!name) name = defaultBase;
 
     const extMatch = name.match(/\.([a-z0-9]+)$/i);
     if (extMatch) {
@@ -172,10 +192,10 @@ function buildFilename(url, mimeType) {
       const format = (parsed.searchParams.get('format') || '')
         .toLowerCase()
         .replace(/[^a-z0-9]/g, '');
-      name += '.' + (mimeExt || format || 'jpg');
+      name += '.' + (mimeExt || format || defaultExt);
     }
     return name;
   } catch (_) {
-    return 'photo.' + (mimeExt || 'jpg');
+    return defaultBase + '.' + (mimeExt || defaultExt);
   }
 }

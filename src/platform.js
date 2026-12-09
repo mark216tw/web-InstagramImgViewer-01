@@ -52,6 +52,18 @@
     'geri',
   ];
 
+  const videoIds = new WeakMap();
+  let nextVideoId = 1;
+
+  function getVideoId(video) {
+    let id = videoIds.get(video);
+    if (!id) {
+      id = nextVideoId++;
+      videoIds.set(video, id);
+    }
+    return id;
+  }
+
   function isCandidateImage(img, isViewerNode) {
     if (!img || img.tagName !== 'IMG') return false;
     if (isViewerNode && isViewerNode(img)) return false;
@@ -64,8 +76,40 @@
     return width >= MIN_IMAGE_WIDTH;
   }
 
-  function areaOf(img) {
-    return (img.clientWidth || 0) * (img.clientHeight || 0);
+  function isCandidateVideo(video, isViewerNode) {
+    if (!video || video.tagName !== 'VIDEO') return false;
+    if (isViewerNode && isViewerNode(video)) return false;
+    if (video.closest('header, nav, [role="navigation"], [role="banner"]')) {
+      return false;
+    }
+
+    const width =
+      video.clientWidth > 0 ? video.clientWidth : video.videoWidth || 0;
+    if (width < MIN_IMAGE_WIDTH) return false;
+
+    const hasSource = !!(
+      video.currentSrc ||
+      video.src ||
+      video.srcObject ||
+      video.readyState > 0 ||
+      video.querySelector('source[src]')
+    );
+    return hasSource;
+  }
+
+  function areaOf(el) {
+    return (el.clientWidth || 0) * (el.clientHeight || 0);
+  }
+
+  function rectsOverlapClosely(a, b) {
+    if (!a || !b || a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) {
+      return false;
+    }
+    const interW = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+    const interH = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    const interArea = interW * interH;
+    const minArea = Math.min(a.width * a.height, b.width * b.height);
+    return minArea > 0 && interArea / minArea >= 0.7;
   }
 
   function pointInside(img, x, y) {
@@ -100,26 +144,52 @@
     return document.body;
   }
 
-  function resolveImage(target, x, y, context, isViewerNode) {
+  function resolveMedia(target, x, y, context, isViewerNode) {
     if (!(target instanceof Element)) return null;
     if (!context) return null;
 
-    const direct = target.closest('img');
+    const directVideo = target.closest('video');
     if (
-      direct &&
-      context.contains(direct) &&
-      isCandidateImage(direct, isViewerNode)
+      directVideo &&
+      context.contains(directVideo) &&
+      isCandidateVideo(directVideo, isViewerNode)
     ) {
-      return direct;
+      return directVideo;
+    }
+
+    const videos = Array.from(context.querySelectorAll('video')).filter((v) =>
+      isCandidateVideo(v, isViewerNode)
+    );
+    const videosUnder = videos.filter((v) => pointInside(v, x, y));
+
+    const directImg = target.closest('img');
+    if (
+      directImg &&
+      context.contains(directImg) &&
+      isCandidateImage(directImg, isViewerNode)
+    ) {
+      if (videosUnder.length) {
+        const imgRect = directImg.getBoundingClientRect();
+        const matchingVideo = videosUnder.find((v) =>
+          rectsOverlapClosely(imgRect, v.getBoundingClientRect())
+        );
+        if (matchingVideo) return matchingVideo;
+      }
+      return directImg;
+    }
+
+    if (videosUnder.length) {
+      videosUnder.sort((a, b) => areaOf(b) - areaOf(a));
+      return videosUnder[0];
     }
 
     const imgs = Array.from(context.querySelectorAll('img')).filter((img) =>
       isCandidateImage(img, isViewerNode)
     );
-    const under = imgs.filter((img) => pointInside(img, x, y));
-    if (!under.length) return null;
-    under.sort((a, b) => areaOf(b) - areaOf(a));
-    return under[0];
+    const imgsUnder = imgs.filter((img) => pointInside(img, x, y));
+    if (!imgsUnder.length) return null;
+    imgsUnder.sort((a, b) => areaOf(b) - areaOf(a));
+    return imgsUnder[0];
   }
 
   function upgradeImageUrl(url) {
@@ -187,12 +257,52 @@
         : bestRaw !== upgraded
           ? bestRaw
           : '';
-    return { url: upgraded, fallbackUrl };
+    return { type: 'image', url: upgraded, fallbackUrl };
+  }
+
+  function isDirectHttpUrl(url) {
+    return typeof url === 'string' && /^https?:\/\//i.test(url);
+  }
+
+  function pickBestVideoItem(video) {
+    if (!video || video.tagName !== 'VIDEO') return null;
+
+    const candidates = [video.currentSrc, video.src];
+    for (const source of video.querySelectorAll('source[src]')) {
+      candidates.push(source.src);
+    }
+
+    const directUrl = candidates.find((u) => isDirectHttpUrl(u)) || '';
+    const rawSrc = video.currentSrc || video.src || '';
+    const isBlob = !directUrl;
+    const url = directUrl || rawSrc || 'video-el:' + getVideoId(video);
+
+    return {
+      type: 'video',
+      url,
+      fallbackUrl: '',
+      isBlob,
+      videoEl: video,
+      poster: video.poster || '',
+    };
+  }
+
+  function pickBestMediaItem(el) {
+    if (!el) return null;
+    if (el.tagName === 'VIDEO') return pickBestVideoItem(el);
+    if (el.tagName === 'IMG') return pickBestImageItem(el);
+    return null;
   }
 
   function urlKey(url) {
     if (!url) return '';
-    if (url.startsWith('data:') || url.startsWith('blob:')) return url;
+    if (
+      url.startsWith('data:') ||
+      url.startsWith('blob:') ||
+      url.startsWith('video-el:')
+    ) {
+      return url;
+    }
     try {
       const parsed = new URL(url, location.href);
       return parsed.origin + parsed.pathname;
@@ -201,17 +311,45 @@
     }
   }
 
-  function findCarouselList(img) {
-    const slide = img.closest('li');
+  function findCarouselList(el) {
+    const slide = el.closest('li');
     const list = slide && slide.parentElement;
     return list && list.tagName === 'UL' ? list : null;
   }
 
-  function collectItemList(elements) {
+  function collectItemList(elements, isViewerNode) {
+    const arr = Array.from(elements);
+    const validVideos = arr.filter((el) =>
+      el.tagName === 'VIDEO' && isCandidateVideo(el, isViewerNode)
+    );
+    const videoSlideSet = new Set();
+    const videoRects = [];
+    for (const v of validVideos) {
+      const li = v.closest('li');
+      if (li) videoSlideSet.add(li);
+      const r = v.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) videoRects.push(r);
+    }
+
     const items = [];
     const seen = new Set();
-    for (const img of elements) {
-      const item = pickBestImageItem(img);
+    for (const el of arr) {
+      let item = null;
+      if (el.tagName === 'VIDEO') {
+        if (!isCandidateVideo(el, isViewerNode)) continue;
+        item = pickBestVideoItem(el);
+      } else if (el.tagName === 'IMG') {
+        if (isViewerNode && isViewerNode(el)) continue;
+        const li = el.closest('li');
+        if (li && videoSlideSet.has(li)) continue;
+        if (videoRects.length) {
+          const imgRect = el.getBoundingClientRect();
+          if (videoRects.some((vr) => rectsOverlapClosely(imgRect, vr))) {
+            continue;
+          }
+        }
+        item = pickBestImageItem(el);
+      }
       if (!item || !item.url) continue;
       const key = urlKey(item.url);
       if (seen.has(key)) continue;
@@ -221,10 +359,13 @@
     return items;
   }
 
-  function collectImageItems(context, clickedImg, clickedItem, isViewerNode) {
-    const list = findCarouselList(clickedImg);
+  function collectMediaItems(context, clickedEl, clickedItem, isViewerNode) {
+    const list = findCarouselList(clickedEl);
     if (list) {
-      const items = collectItemList(list.querySelectorAll('img'));
+      const items = collectItemList(
+        list.querySelectorAll('img, video'),
+        isViewerNode
+      );
       if (
         clickedItem &&
         clickedItem.url &&
@@ -235,33 +376,31 @@
       if (items.length) return { items, list };
     }
 
-    const items = [];
-    const seen = new Set();
+    let items = [];
     if (context && context !== document.body) {
       const clickedArticle = IS_FACEBOOK
-        ? clickedImg.closest('[role="article"]')
+        ? clickedEl.closest('[role="article"]')
         : null;
       const clickedComplementary = IS_FACEBOOK
-        ? clickedImg.closest('[role="complementary"]')
+        ? clickedEl.closest('[role="complementary"]')
         : null;
-      const imgs = Array.from(context.querySelectorAll('img')).filter((img) => {
-        if (!isCandidateImage(img, isViewerNode)) return false;
-        if (IS_FACEBOOK) {
-          if (img.closest('[role="article"]') !== clickedArticle) return false;
-          if (!clickedComplementary && img.closest('[role="complementary"]')) {
+      const mediaEls = Array.from(context.querySelectorAll('img, video')).filter(
+        (el) => {
+          if (el.tagName === 'VIDEO') {
+            if (!isCandidateVideo(el, isViewerNode)) return false;
+          } else if (!isCandidateImage(el, isViewerNode)) {
             return false;
           }
+          if (IS_FACEBOOK) {
+            if (el.closest('[role="article"]') !== clickedArticle) return false;
+            if (!clickedComplementary && el.closest('[role="complementary"]')) {
+              return false;
+            }
+          }
+          return true;
         }
-        return true;
-      });
-      for (const img of imgs) {
-        const item = pickBestImageItem(img);
-        if (!item || !item.url) continue;
-        const key = urlKey(item.url);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        items.push(item);
-      }
+      );
+      items = collectItemList(mediaEls, isViewerNode);
     }
 
     if (
@@ -273,7 +412,11 @@
     }
 
     return {
-      items: items.length ? items : clickedItem && clickedItem.url ? [clickedItem] : [],
+      items: items.length
+        ? items
+        : clickedItem && clickedItem.url
+          ? [clickedItem]
+          : [],
       list: null,
     };
   }
@@ -362,12 +505,12 @@
   }
 
   function clickAndWaitForNewSlide(list, button) {
-    const before = list.querySelectorAll('img').length;
+    const before = list.querySelectorAll('img, video').length;
 
     return new Promise((resolve) => {
       let settled = false;
       const observer = new MutationObserver(() => {
-        if (list.querySelectorAll('img').length > before) finish(true);
+        if (list.querySelectorAll('img, video').length > before) finish(true);
       });
       const timer = setTimeout(() => finish(false), 900);
 
@@ -406,6 +549,7 @@
     isActive,
     initialNext,
     onImages,
+    isViewerNode,
   }) {
     const fallbackKey = urlKey(originalUrl);
     let guard = 0;
@@ -427,7 +571,10 @@
 
       if (grew) {
         noGrowth = 0;
-        onImages(collectItemList(list.querySelectorAll('img')), fallbackKey);
+        onImages(
+          collectItemList(list.querySelectorAll('img, video'), isViewerNode),
+          fallbackKey
+        );
         await delay(150);
         if (!isActive()) return;
       } else {
@@ -438,7 +585,10 @@
 
     if (!isActive()) return;
 
-    onImages(collectItemList(list.querySelectorAll('img')), fallbackKey);
+    onImages(
+      collectItemList(list.querySelectorAll('img, video'), isViewerNode),
+      fallbackKey
+    );
 
     if (moves > 0) {
       await restoreCarousel(context, mediaRect, moves, isActive);
@@ -480,9 +630,12 @@
 
       onImages(
         collectItemList(
-          Array.from(context.querySelectorAll('img')).filter((img) =>
-            isCandidateImage(img, isViewerNode)
-          )
+          Array.from(context.querySelectorAll('img, video')).filter((el) =>
+            el.tagName === 'VIDEO'
+              ? isCandidateVideo(el, isViewerNode)
+              : isCandidateImage(el, isViewerNode)
+          ),
+          isViewerNode
         ),
         fallbackKey
       );
@@ -508,9 +661,13 @@
     urlKey,
     upgradeImageUrl,
     pickBestImageItem,
+    pickBestVideoItem,
+    pickBestMediaItem,
     resolvePostContext,
-    resolveImage,
-    collectImageItems,
+    resolveImage: resolveMedia,
+    resolveMedia,
+    collectImageItems: collectMediaItems,
+    collectMediaItems,
     findCarouselButton,
     expandGallery,
     expandThreadsGallery,
